@@ -2,8 +2,9 @@ name: Liga-Daten
 
 on:
   schedule:
-    - cron: '17 4 * * *'   # täglich um 05:17 (Winter) bzw. 06:17 (Sommer) Schweizer Zeit
-  workflow_dispatch:        # «Run workflow» von Hand, Branch wählbar
+    - cron: '17 4 * * *'    # morgens (05:17 bzw. 06:17 Schweizer Zeit)
+    - cron: '17 11 * * *'   # mittags nochmals, falls morgens etwas nicht erreichbar war
+  workflow_dispatch:         # «Run workflow» von Hand, Branch wählbar
 
 permissions:
   contents: read
@@ -11,12 +12,12 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
       - name: Spielplan, Tabelle und Resultate holen
         run: node scripts/liga-sync.mjs
         env:
@@ -24,3 +25,11 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           SUPABASE_URL_TEST: ${{ secrets.SUPABASE_URL_TEST }}
           SUPABASE_SERVICE_KEY_TEST: ${{ secrets.SUPABASE_SERVICE_KEY_TEST }}
+      - name: Footstats-Seite für die Fehlersuche sichern
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: footstats-debug
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 7
