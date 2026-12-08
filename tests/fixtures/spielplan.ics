@@ -1,0 +1,37 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:FOOTBALL.CH
+CALSCALE:GREGORIAN
+X-WR-TIMEZONE:Europe/Amsterdam
+X-WR-CALNAME:FC Test - 5. Liga II
+BEGIN:VEVENT
+DTSTART;TZID=TZsfv:20270410T201500
+DTEND;TZID=TZsfv:20270410T221500
+UID:4000001@football.ch
+DTSTAMP:20261028T121759Z
+SUMMARY:FC Test II (5.)
+  - FC Beispiel III (5.)
+DESCRIPTION:Meisterschaft
+  5. Liga - Gruppe  3
+ \n\nSpielnummer 900001
+ \nnoch nicht ausgetragen
+ \n\nhttps://matchcenter.football.ch/?v=1&lng=1
+LOCATION:Sportplatz Test\, Testdorf - 1
+CLASS:PUBLIC
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;TZID=TZsfv:20270418T000000
+DTEND;TZID=TZsfv:20270418T020000
+UID:4000002@football.ch
+DTSTAMP:20261028T121759Z
+SUMMARY:FC Muster IV (2.)
+  - FC Test II (5.)
+DESCRIPTION:Meisterschaft
+  5. Liga - Gruppe  3
+ \n\nSpielnummer 900002
+ \nneu angesetzt
+ \n\nhttps://matchcenter.football.ch/?v=1&lng=1
+LOCATION:Musterwiese\, Musterhausen - 2
+CLASS:PUBLIC
+END:VEVENT
+END:VCALENDAR

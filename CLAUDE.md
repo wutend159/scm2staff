@@ -20,5 +20,5 @@
 - Muss am Handy gut funktionieren; Bearbeiten komplexer Dinge (Übungen) darf auf den PC ausgerichtet sein.
 
 ## Vor jedem Pull Request
-- Tests laufen lassen (sobald vorhanden) und neue Funktionen mit Tests abdecken.
+- `npm test` laufen lassen und neue Funktionen mit Tests in `tests/` abdecken (nur erfundene Daten in `tests/fixtures/`).
 - Im PR-Text kurz: was geändert, wie testen, ob ein SQL-Update nötig ist.

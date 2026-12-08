@@ -1,0 +1,13 @@
+{
+  "name": "scm2staff",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:liga && npm run test:app",
+    "test:liga": "node --test tests/liga-sync.test.mjs",
+    "test:app": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.0"
+  }
+}

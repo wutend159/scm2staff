@@ -2570,7 +2570,14 @@ document.addEventListener('pointerdown', ev => {
   if (e.step > 0 && e.tool) {
     const step = d.steps[e.step - 1];
     if (!e.actor) {
-      if (obj?.kind === 'player') { e.actor = obj.id; renderView(); }
+      // Klick auf den Ball oder knapp daneben: den nächsten Spieler nehmen
+      let actor = obj?.kind === 'player' ? obj : null;
+      if (!actor) {
+        const st0 = exSimulate(d).states[e.step - 1]; const s = exScale(d.field);
+        let best = Infinity;
+        for (const pl of exPlayers(d)) { const q = st0.get(pl.id); const dd = q ? dist(q, p) : Infinity; if (dd < best && dd < s * 2.5) { best = dd; actor = pl; } }
+      }
+      if (actor) { e.actor = actor.id; renderView(); }
       return;
     }
     const target = obj && obj.kind === 'player' && e.tool === 'pass' && obj.id !== e.actor ? obj : null;

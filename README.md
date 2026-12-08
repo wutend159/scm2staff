@@ -36,10 +36,10 @@ Für jeden Coach (auch für dich):
 3. Im **SQL Editor** den Coach freischalten und den Benutzernamen setzen:
 
 ```sql
-select public.add_coach('cmou', 'cmou@scm2.invalid', 'Cédric Mouchous');
+select public.add_coach('benutzername', 'benutzername@scm2.invalid', 'Vorname Nachname');
 ```
 
-Danach meldet sich der Coach mit `cmou` und dem Startpasswort an. Unter 👤 (oben rechts) kann er Name, Benutzername und Passwort selbst ändern.
+Danach meldet sich der Coach mit seinem Benutzernamen und dem Startpasswort an. Unter 👤 (oben rechts) kann er Name, Benutzername und Passwort selbst ändern.
 
 Einen Coach entfernen: unter *Users* löschen. Das Profil verschwindet automatisch mit.
 Passwort vergessen: unter *Users* den Coach löschen, neu anlegen und `add_coach` erneut ausführen.
@@ -69,6 +69,26 @@ Passwort vergessen: unter *Users* den Coach löschen, neu anlegen und `add_coach
 4. Im Tab **Spieler** einmalig Namen, Spitznamen und Positionen ergänzen.
 5. Im Tab **Aufstellung** eine neue Aufstellung erstellen, Formation wählen und Spieler aufs Feld ziehen. Eine leere Position antippen zeigt zuerst die Spieler mit genau dieser Position, dann die, die sie zusätzlich abdecken. Einen Spieler auf dem Feld antippen zeigt auf dieselbe Weise passende Ersatzleute; ein Tipp auf einen davon wechselt ihn ein. Am Handy: erst den Spieler antippen, dann die Position.
 6. **Bild exportieren** erstellt ein PNG für den Team-Chat. Gegner, Datum und Uhrzeit lassen sich einzeln abwählen. Präsenzwerte erscheinen nie im Bild.
+
+### Spieltag
+
+Der Tab **Aufstellung** zeigt das gewählte Spiel als Spieltag: Gegner, Heim oder auswärts, Spielort mit Kartenlink, Treffpunkt, Anzahl Zusagen und die Wetterprognose zum Anpfiff (ab etwa 16 Tagen vorher). Über **Spielinfos** trägst du Gegner, Heim/Auswärts, Spielort und Zeiten ein.
+
+- **Hauptaufstellung:** Pro Spiel gibt es eine Hauptaufstellung, die direkt auf der Seite zu sehen ist, und bei Bedarf **Varianten**.
+- **Letzte übernehmen:** Übernimmt Formation, Startelf und Bank vom letzten Spiel. Wer nicht zugesagt hat, wird entfernt.
+- **Definitiv:** Im Editor «Als definitiv markieren». Pro Spiel ist immer nur eine Aufstellung definitiv.
+- **Warnungen:** z.B. zu wenig Spieler, kein Torhüter, freie Positionen, Spieler auf fremder Position, kein Abwehrspieler auf der Bank.
+- **Tabelle:** Ist in `config.js` bei `ifvWidgetUrl` die Adresse des offiziellen Club-Widgets von football.ch eingetragen, erscheinen Tabelle und Resultate der Gruppe unten auf der Seite.
+
+### Übungen
+
+Im Tab **Übungen** liegt die Übungsbibliothek. Erstellen geht am besten am Computer, anschauen auch am Handy.
+
+- **Aufstellung:** Feld wählen (ganzes Feld, halbes Feld oder freie Fläche mit eigener Grösse), dann Spieler (3 Teamfarben, Buchstabe oder ohne Kennzeichen), Ball, Pfosten, Tor, Minitor, Dummy oder Zone hinzufügen und verschieben.
+- **Schritte:** «+ Schritt», dann eine Aktion wählen (Pass, Lauf, Dribbling, Schuss), den Spieler und das Ziel anklicken. Mehrere Aktionen im selben Schritt laufen gleichzeitig ab. Ein Pass auf einen Spieler, der im selben Schritt läuft, geht automatisch in seinen Lauf.
+- **Rotation:** «+ Rotation» legt fest, auf welchen Startplatz jeder Spieler danach wechselt.
+- **Ansehen:** ▶ spielt die Übung ab, ◀ ▶▏ gehen schrittweise, «Übersicht» zeigt alle Pfeile mit Schrittnummern.
+- **Im Training:** Im Tab **Trainings** öffnet 📋 bei einem Training die Liste der geplanten Übungen.
 
 ### Trainingsplan
 
@@ -120,3 +140,47 @@ Pro Spieler werden die eigenen Positionen erfasst. Einige decken automatisch wei
 2. Auf der Cloudflare-Vorschau mit der Test-Datenbank ausprobieren.
 3. Braucht die Version ein Datenbank-Update, das Update-Skript zuerst in der **Test**-Datenbank ausführen.
 4. Wenn alles passt: Update-Skript in der **Live**-Datenbank ausführen, dann auf GitHub **Pull requests** → **New pull request** → `dev` nach `main` → **Merge**.
+
+## Liga-Daten (täglicher GitHub-Job)
+
+Der Job `.github/workflows/liga-sync.yml` läuft jeden Morgen und holt:
+
+- den **Spielplan** aus dem Kalender-Abo des IFV (Gegner, Anpfiff, Spielort, Status wie «neu angesetzt»),
+- **Tabelle und Resultate** der Gruppe 3 von footstats.ch.
+
+Alles landet in Supabase. Die App ergänzt damit die Spiele aus SpielerPlus automatisch (nur Felder, die du nicht selbst ausgefüllt hast) und zeigt auf der Spieltag-Seite Tabelle, Form und Resultate des Gegners, den Direktvergleich und nach dem Spiel das Resultat. Weil der Job jeden Tag schreibt, wird das Supabase-Projekt nicht mehr wegen Inaktivität pausiert. Für öffentliche Repositories ist GitHub Actions gratis.
+
+### Einrichten
+
+1. **Datenbank:** `update-03-liga.sql` und `update-04-liga-neu.sql` in der Test- und in der Live-Datenbank ausführen.
+2. **Geheime Schlüssel:** In Supabase unter **Project Settings → API Keys** den **secret**-Schlüssel (`sb_secret_…`, bzw. bei älteren Projekten `service_role`) kopieren, je einmal für Live und Test. Diese Schlüssel **nie** in `config.js` eintragen!
+3. **GitHub Secrets:** Im Repository **Settings → Secrets and variables → Actions → New repository secret**, vier Einträge:
+   - `SUPABASE_URL` und `SUPABASE_SERVICE_KEY` (Live)
+   - `SUPABASE_URL_TEST` und `SUPABASE_SERVICE_KEY_TEST` (Test)
+4. **Dateien:** `scripts/liga-sync.mjs` und `.github/workflows/liga-sync.yml` müssen in **main** liegen (sonst startet GitHub den Job nicht) und zum Testen auch in **dev**.
+
+Der Job schreibt in die **Live**-Datenbank, wenn er auf `main` läuft, sonst in die **Test**-Datenbank.
+
+### Von Hand starten und kontrollieren
+
+Im Repository **Actions → Liga-Daten → Run workflow**, Branch wählen, starten. Nach einer halben Minute zeigt ein grüner Haken, dass alles geklappt hat. Beim Klick auf den Lauf steht im Protokoll z.B. `Spielplan: 8 Spiele · Tabelle: 9 Teams, Resultate: 5`. In der App steht unten auf der Spieltag-Seite «Liga-Daten: Stand …».
+
+### Gut zu wissen
+
+- Schlägt ein Abruf fehl, schickt GitHub dir eine E-Mail, und die App zeigt den Fehler unten auf der Spieltag-Seite.
+- Ändert footstats.ch den Aufbau der Seite, findet der Job die Tabelle nicht mehr. Der Job speichert die abgerufene Seite dann unter **Artifacts → footstats-debug** (7 Tage). Bitte diese Datei und das Protokoll schicken, damit das Skript angepasst werden kann.
+- Der Job läuft zweimal täglich (morgens und mittags) und versucht jeden Abruf bis zu dreimal. Klappt nur einer der beiden Teile, gibt es eine Warnung (gelb) statt eines Fehlers (rot).
+- Footstats zeigt bei Resultaten kein Datum mehr. Der Job merkt sich deshalb die angekündigten Termine der Gruppe und ergänzt das Datum daraus. Fehlt es trotzdem, wird das Resultat ohne Datum angezeigt.
+- Blockiert der Verband den Kalender-Abruf, den Spielplan einfach im Tab **Import** von Hand hochladen (.ics oder .csv).
+- GitHub pausiert geplante Jobs in öffentlichen Repositories nach 60 Tagen ohne Änderung im Repository und schickt vorher eine E-Mail. Dann unter **Actions** auf **Enable workflow** klicken oder irgendeine kleine Änderung committen.
+- Neue Saison: Ändert sich die Gruppe oder der Kalender-Link, beides oben in `scripts/liga-sync.mjs` anpassen (und `leagueGroup` in `config.js`).
+
+## Tests
+
+Bei jedem Pull Request nach `dev` oder `main` laufen automatisch Tests (**Actions → Tests**). Sie öffnen die App im Demo-Modus mit erfundenen Daten aus `tests/fixtures/` und prüfen Import, Präsenz-Gewichtung, Aufstellung, Übungen und die Handy-Ansicht sowie das Einlesen von Spielplan und Footstats-Seiten. Ein rotes ✗ heisst: nicht mergen. Bei einem Fehler liegt unter **Artifacts → test-bericht** ein Bericht mit Screenshots.
+
+Lokal (falls Node installiert ist): `npm install`, `npx playwright install chromium`, dann `npm test`.
+
+### main schützen
+
+**Settings → Rules → Rulesets → New branch ruleset**, Ziel `main`, anhaken: **Require a pull request before merging** und **Require status checks to pass** mit dem Check **tests**. Dann lässt sich nur noch mergen, wenn alle Tests grün sind.
