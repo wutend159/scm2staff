@@ -391,3 +391,50 @@ table.lt tr.opp td { background: color-mix(in srgb, var(--bib) 28%, transparent)
 ul.res { list-style: none; padding: 0; margin: 0; display: grid; gap: .3rem; }
 ul.res li { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .opp-rank { margin: 0; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+
+/* Übungen */
+.ex-grid { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
+.ex-card { display: grid; text-align: left; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface); overflow: hidden; cursor: pointer; }
+.ex-card:hover { border-color: var(--muted); }
+.ex-thumb { background: #234f2f; aspect-ratio: 4 / 5; display: grid; }
+.ex-thumb .ex-svg { width: 100%; height: 100%; }
+.ex-card-body { display: grid; gap: .15rem; padding: .6rem .75rem .7rem; }
+.ex-svg { display: block; width: 100%; height: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ex-view { max-width: 640px; margin: 0 auto; }
+.ex-title { font-size: 1.5rem; }
+.ex-stage { background: #234f2f; border-radius: var(--radius-m); overflow: hidden; }
+.ex-stage .ex-svg { max-height: 72vh; margin: 0 auto; }
+.ex-controls { display: flex; justify-content: center; gap: .5rem; margin: .8rem 0 .4rem; flex-wrap: wrap; }
+.ex-controls .btn { min-width: 48px; min-height: 46px; font-size: 1.1rem; }
+.ex-controls .ex-play { min-width: 72px; }
+.ex-caption { text-align: center; min-height: 1.6rem; }
+.ex-info { margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); padding: .5rem .9rem; }
+.ex-info summary { cursor: pointer; font-weight: 600; }
+.ex-info dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .9rem; margin: .6rem 0 .2rem; }
+.ex-info dt { color: var(--muted); }
+.ex-info dd { margin: 0; white-space: pre-wrap; }
+.ex-editor { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { .ex-editor { grid-template-columns: minmax(320px, 1fr) 360px; align-items: start; } }
+.ex-edit-stage .ex-svg { max-height: 78vh; background: #234f2f; border-radius: var(--radius-m); }
+.ex-edit-stage [data-obj].drag { cursor: grab; }
+.ex-side .row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.ex-side label.mini { display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; }
+.ex-side label.mini .input { width: 4.5rem; min-height: 34px; }
+.ex-side label.mini .select { width: auto; min-height: 34px; }
+.ex-palette, .ex-tools { display: flex; flex-wrap: wrap; gap: .35rem; }
+.dotc { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; border: 1px solid rgba(0,0,0,.3); vertical-align: middle; }
+ol.ex-steps { list-style: none; padding: 0; margin: 0 0 .6rem; display: grid; gap: .25rem; }
+ol.ex-steps li { display: flex; align-items: center; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); }
+ol.ex-steps li.on { border-color: var(--turf); box-shadow: inset 3px 0 0 var(--turf); }
+ol.ex-steps li > button:first-child { flex: 1; text-align: left; background: none; border: 0; padding: .45rem .6rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.ex-acts { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .2rem; }
+ul.ex-acts li { display: flex; align-items: center; justify-content: space-between; font-size: .92rem; }
+.ex-info-edit { margin-bottom: 1rem; }
+.ex-info-edit summary { cursor: pointer; color: var(--muted); font-size: .92rem; margin-bottom: .5rem; }
+.ex-info-edit .field { margin-bottom: .5rem; }
+.ex-mobile-note { display: none; }
+@media (max-width: 899px) { .ex-mobile-note { display: block; } }
+@media (max-width: 720px) { .ex-desktop { display: none; } }
+ol.tr-ex-list { margin: 0; padding-left: 1.2rem; display: grid; gap: .3rem; }
+ol.tr-ex-list li { display: flex; justify-content: space-between; align-items: center; }
+.linklike { background: none; border: 0; padding: 0; color: var(--turf); font-weight: 600; cursor: pointer; text-align: left; }
