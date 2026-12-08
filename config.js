@@ -29,14 +29,4 @@ window.APP_CONFIG = {
       supabaseAnonKey: "sb_publishable_8iNNaDNNysBdnyIWBN2mWg_S8zp5PDh"
     }
   },
-
-  // Startwerte für Personen, die beim ersten Import neu angelegt werden
-  // (Schlüssel = SpielerPlus user_id). Später alles in der App änderbar.
-  initialPlayers: {
-    "4428293":  { role: "trainer", nickname: "ovr" },            // Oliver von Rickenbach
-    "9450295":  { role: "spielertrainer" },                      // Cédric Mouchous
-    "5186296":  { role: "spielertrainer" },                      // Pascal Hotz
-    "17047099": { role: "spielertrainer", last_name: "Elezi" },  // Besir Elezi
-    "4428295":  { role: "spielertrainer" }                       // Nicolas Kälin
-  }
 };
