@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Pakete installieren
+        run: npm install --no-audit --no-fund
+      - name: Browser installieren
+        run: npx playwright install --with-deps chromium
+      - name: Liga-Tests
+        run: npm run test:liga
+      - name: App-Tests
+        run: npm run test:app
+        env:
+          CI: '1'
+      - name: Bericht bei Fehlern sichern
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-bericht
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
