@@ -101,7 +101,7 @@ const PLAYER_DEFAULTS = {
   sp_user_id: null, sp_name: '', sp_roles: '', first_name: '', last_name: '', nickname: '', positions: [],
   role: 'spieler', out_kind: null, out_title: '', out_from: null, out_until: null, is_guest: false, active: true
 };
-const TABLES = ['players', 'events', 'participations', 'attendance_overrides', 'training_periods', 'training_cancellations', 'lineups', 'profiles', 'fixtures', 'league_table', 'results', 'sync_log'];
+const TABLES = ['players', 'events', 'participations', 'attendance_overrides', 'training_periods', 'training_cancellations', 'lineups', 'profiles', 'fixtures', 'league_table', 'results', 'sync_log', 'exercises', 'training_exercises'];
 
 function makeLocalApi() {
   const KEY = 'aufstellung-demo-v2';
@@ -175,7 +175,16 @@ function makeLocalApi() {
       const n = { ...row, id: uid(), created_by_email: 'demo@lokal', created_by: 'demo', created_at: now() }; db.lineups.push(n); save(); return clone(n);
     },
     async deleteLineup(id) { db.lineups = db.lineups.filter(l => l.id !== id); save(); },
-    async upsertFixtures(rows) { for (const r of rows) upsertBy('fixtures', x => x.match_no === r.match_no, r); }
+    async upsertFixtures(rows) { for (const r of rows) upsertBy('fixtures', x => x.match_no === r.match_no, r); },
+    async saveExercise(x) {
+      const row = { title: x.title, category: x.category, data: x.data, updated_at: now() };
+      if (x.id) return upsertBy('exercises', e => e.id === x.id, row);
+      return upsertBy('exercises', () => false, { ...row, id: uid(), created_at: now() });
+    },
+    async deleteExercise(id) { db.exercises = db.exercises.filter(e => e.id !== id); db.training_exercises = db.training_exercises.filter(t => t.exercise_id !== id); save(); },
+    async setTrainingExercises(date, ids) {
+      db.training_exercises = db.training_exercises.filter(t => t.date !== date).concat(ids.map((id, i) => ({ date, exercise_id: id, position: i }))); save();
+    }
   };
 }
 
@@ -278,7 +287,17 @@ function makeSupabaseApi() {
       return chk(await sb.from('lineups').insert(row).select().single());
     },
     async deleteLineup(id) { chk(await sb.from('lineups').delete().eq('id', id)); },
-    async upsertFixtures(rows) { if (rows.length) chk(await sb.from('fixtures').upsert(rows, { onConflict: 'match_no' })); }
+    async upsertFixtures(rows) { if (rows.length) chk(await sb.from('fixtures').upsert(rows, { onConflict: 'match_no' })); },
+    async saveExercise(x) {
+      const row = { title: x.title, category: x.category || '', data: x.data, updated_at: new Date().toISOString() };
+      if (x.id) return chk(await sb.from('exercises').update(row).eq('id', x.id).select().single());
+      return chk(await sb.from('exercises').insert(row).select().single());
+    },
+    async deleteExercise(id) { chk(await sb.from('exercises').delete().eq('id', id)); },
+    async setTrainingExercises(date, ids) {
+      chk(await sb.from('training_exercises').delete().eq('date', date));
+      if (ids.length) chk(await sb.from('training_exercises').insert(ids.map((id, i) => ({ date, exercise_id: id, position: i }))));
+    }
   };
 }
 
@@ -482,7 +501,7 @@ function comeback(p, game) {
 /* =========================================================================
    Grundgerüst
    ========================================================================= */
-const TABS = [['lineup', 'Aufstellung'], ['presence', 'Präsenz'], ['players', 'Spieler'], ['trainings', 'Trainings'], ['import', 'Import']];
+const TABS = [['lineup', 'Aufstellung'], ['presence', 'Präsenz'], ['players', 'Spieler'], ['trainings', 'Trainings'], ['exercises', 'Übungen'], ['import', 'Import']];
 function renderShell() {
   $('#app').innerHTML = `
     <header class="top">
@@ -505,8 +524,9 @@ function renderView() {
   document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === st.tab)));
   const v = $('#view');
   if (!v) return;
-  const views = { lineup: () => (st.draft ? editorHtml() : lineupHomeHtml()), presence: presenceHtml, players: playersHtml, trainings: trainingsHtml, import: importHtml, account: accountHtml };
+  const views = { lineup: () => (st.draft ? editorHtml() : lineupHomeHtml()), presence: presenceHtml, players: playersHtml, trainings: trainingsHtml, exercises: exercisesHtml, import: importHtml, account: accountHtml };
   v.innerHTML = views[st.tab]();
+  document.querySelector('.tab[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 /* =========================================================================
@@ -782,19 +802,29 @@ function outcome(r, team) {
   const f = h ? r.home_goals : r.away_goals, a = h ? r.away_goals : r.home_goals;
   return { f, a, res: f > a ? 'S' : f < a ? 'N' : 'U', opp: h ? r.away : r.home, home: h };
 }
-const ourResult = game => (st.data.results || []).find(r => r.date === game.date && (isUs(r.home) || isUs(r.away)));
+// Resultat zu einem Spiel: zuerst über das Datum, sonst über die Paarung in derselben Saison
+const seasonOfDate = d => { const [y, m] = d.split('-').map(Number); return String(m >= 7 ? y : y - 1); };
+function ourResult(game) {
+  const rs = (st.data.results || []).filter(r => isUs(r.home) || isUs(r.away));
+  const byDate = rs.find(r => r.date === game.date && !r.date_approx);
+  if (byDate || !game.opponent) return byDate;
+  const season = seasonOfDate(game.date);
+  return rs.find(r => (r.season || seasonOfDate(r.date)) === season && r.date >= game.date
+    && (game.home_away === 'auswaerts' ? isUs(r.away) && normTeam(r.home) === normTeam(game.opponent) : isUs(r.home) && normTeam(r.away) === normTeam(game.opponent)));
+}
 const FORM_DE = { W: 'S', D: 'U', L: 'N' };
 const formChips = letters => `<span class="form">${[...letters].map(c => `<span class="fc fc-${FORM_DE[c] || c}" title="${{ S: 'Sieg', U: 'Unentschieden', N: 'Niederlage' }[FORM_DE[c] || c] || ''}">${FORM_DE[c] || c}</span>`).join('')}</span>`;
 const resLine = (r, team) => {
   const o = outcome(r, team);
-  return `<li><span class="fc fc-${o.res}">${o.res}</span> <span class="muted small">${esc(fmtDate(r.date, false))}</span> ${o.home ? '' : '@ '}${esc(o.opp)} <strong>${o.f}:${o.a}</strong></li>`;
+  return `<li><span class="fc fc-${o.res}">${o.res}</span> <span class="muted small">${r.date_approx ? '' : esc(fmtDate(r.date, false))}</span> ${o.home ? '' : '@ '}${esc(o.opp)} <strong>${o.f}:${o.a}</strong></li>`;
 };
 function leagueHtml(game) {
   const lt = (st.data.league_table || []).find(x => x.group_name === LEAGUE_GROUP);
   const rows = lt?.rows || [];
   const opp = game.opponent;
   const oppRow = rows.find(r => normTeam(r.team) === normTeam(opp));
-  const oppRes = opp ? teamResults(opp).filter(r => !(r.date === game.date && (isUs(r.home) || isUs(r.away)))).slice(0, 5) : [];
+  const thisGame = ourResult(game);
+  const oppRes = opp ? teamResults(opp).filter(r => r !== thisGame).slice(0, 5) : [];
   const h2h = opp ? teamResults(OUR_TEAM).filter(r => normTeam(r.home) === normTeam(opp) || normTeam(r.away) === normTeam(opp)) : [];
   const next = (st.data.fixtures || []).filter(f => f.date >= todayIso() && (isUs(f.home) || isUs(f.away))).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3);
   const log = [...(st.data.sync_log || [])].sort((a, b) => (b.ran_at || '').localeCompare(a.ran_at || ''))[0];
@@ -1356,6 +1386,7 @@ function trainingsHtml() {
           <td><span class="st-${s.status}">${esc(statusTxt(s))}</span></td>
           <td class="num">${s.status === 'data' ? presentCount(s) : ''}</td>
           <td class="num">
+            ${s.status !== 'cancelled' ? `<button class="btn small ghost" data-act="tr-ex" data-date="${s.date}" title="Übungen für dieses Training">📋${trainingExCount(s.date) ? ' ' + trainingExCount(s.date) : ''}</button>` : ''}
             ${s.status === 'data' || s.status === 'missing' ? `<button class="btn small" data-act="session" data-date="${s.date}">Anwesenheit</button>` : ''}
             ${s.game && !s.cancelled ? '' : s.status === 'cancelled' ? `<button class="btn small ghost" data-act="uncancel" data-date="${s.date}">Wieder ansetzen</button>`
               : `<button class="btn small ghost" data-act="cancel" data-date="${s.date}">Absagen</button>`}
@@ -1763,6 +1794,10 @@ const setDlgKind = (kind, ref) => { dlg().dataset.kind = kind; dlg().dataset.ref
 const actions = {
   tab(el) {
     const t = el.dataset.tab;
+    if (st.tab === 'exercises' && t !== 'exercises' && st.ex?.edit?.dirty && !confirm('Ungespeicherte Änderungen an der Übung verwerfen?')) return;
+    if (st.ex?.view) st.ex.view.playing = false;
+    if (t !== 'exercises' && st.ex) { st.ex.edit = null; }
+    if (t === 'exercises' && st.tab === 'exercises' && st.ex) { st.ex.edit = null; st.ex.view = null; }
     closeDialog();
     if (st.tab === 'lineup' && st.draft && t !== 'lineup' && !leaveDraft()) return;
     st.tab = t; renderView(); window.scrollTo(0, 0);
@@ -2093,7 +2128,587 @@ document.addEventListener('drop', e => {
   else move(pid, { type: t.dataset.drop });
   st.sel = null; st.pendingSlot = null; renderView();
 });
-window.addEventListener('beforeunload', e => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (st.dirty || st.ex?.edit?.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+
+/* =========================================================================
+   Übungen: Bibliothek, Editor (PC), Ansicht mit Abspielen (Handy)
+   Daten pro Übung: Feld, Objekte (Startaufstellung), Schritte mit Aktionen.
+   Positionen in Metern; das SVG nutzt dieselben Einheiten.
+   ========================================================================= */
+const EX_FIELDS = {
+  full: { label: 'Ganzes Feld', w: 68, h: 105 },
+  half: { label: 'Halbes Feld', w: 68, h: 52.5 },
+  area: { label: 'Freie Fläche', w: 30, h: 40 }
+};
+const EX_TEAMS = { 1: { fill: '#e9c440', ink: '#2b2405' }, 2: { fill: '#3b82f6', ink: '#ffffff' }, 3: { fill: '#ef4444', ink: '#ffffff' } };
+const EX_KINDS = {
+  player: 'Spieler', ball: 'Ball', pole: 'Pfosten', goal: 'Tor', minigoal: 'Minitor', dummy: 'Dummy', zone: 'Zone'
+};
+const EX_ACTIONS = { pass: 'Pass', run: 'Lauf', dribble: 'Dribbling', shot: 'Schuss' };
+const EX_CATS = ['Aufwärmen', 'Passspiel', 'Abschluss', 'Spielform', 'Taktik', 'Kondition'];
+const STEP_MS = 1400, PAUSE_MS = 350;
+
+const exUid = () => Math.random().toString(36).slice(2, 9);
+const exById = id => (st.data.exercises || []).find(x => x.id === id);
+function exNew() {
+  return {
+    id: null, title: 'Neue Übung', category: '',
+    data: { field: { type: 'area', w: 30, h: 40 }, objects: [], steps: [], info: {} }
+  };
+}
+function exDims(f) { return f.type === 'area' ? { w: +f.w || 30, h: +f.h || 40 } : EX_FIELDS[f.type] || EX_FIELDS.full; }
+function exScale(f) { const d = exDims(f); return Math.max(1.1, Math.min(2.6, Math.min(d.w, d.h) / 26)); }
+const exPlayers = d => d.objects.filter(o => o.kind === 'player');
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/* ---------- Ablauf berechnen: Positionen nach jedem Schritt ---------- */
+function exSimulate(d) {
+  const start = new Map(d.objects.map(o => [o.id, { x: o.x, y: o.y }]));
+  const states = [start];
+  const moves = []; // pro Schritt: Liste {id, from, to}
+  const s = exScale(d.field);
+  for (const step of d.steps) {
+    const prev = states[states.length - 1];
+    const next = new Map([...prev].map(([k, v]) => [k, { ...v }]));
+    const mv = [];
+    const balls = d.objects.filter(o => o.kind === 'ball');
+    const usedBalls = new Set();
+    const nearestBall = id => {
+      const p = prev.get(id); if (!p) return null;
+      let best = null, bd = Infinity;
+      for (const b of balls) { if (usedBalls.has(b.id)) continue; const q = prev.get(b.id); const dd = dist(p, q); if (dd < bd) { bd = dd; best = b; } }
+      if (best) usedBalls.add(best.id);
+      return best;
+    };
+    if (step.kind === 'rotation') {
+      for (const pl of exPlayers(d)) {
+        const to = start.get(step.map?.[pl.id] || pl.id);
+        if (to) { next.set(pl.id, { ...to }); mv.push({ id: pl.id, from: prev.get(pl.id), to }); }
+      }
+      for (const b of balls) { next.set(b.id, { ...start.get(b.id) }); mv.push({ id: b.id, from: prev.get(b.id), to: start.get(b.id) }); }
+    } else {
+      const acts = step.actions || [];
+      // zuerst Spielerbewegungen, dann Bälle (damit ein Pass in den Lauf geht)
+      for (const a of acts) {
+        if (a.type !== 'run' && a.type !== 'dribble') continue;
+        if (!prev.get(a.actor)) continue;
+        next.set(a.actor, { x: a.to.x, y: a.to.y });
+        mv.push({ id: a.actor, from: prev.get(a.actor), to: next.get(a.actor) });
+        if (a.type === 'dribble') {
+          const b = nearestBall(a.actor);
+          if (b) { const to = { x: a.to.x + s * 1.05, y: a.to.y - s * 0.7 }; next.set(b.id, to); mv.push({ id: b.id, from: prev.get(b.id), to }); }
+        }
+      }
+      for (const a of acts) {
+        if (a.type !== 'pass' && a.type !== 'shot') continue;
+        const b = nearestBall(a.actor); if (!b) continue;
+        let to = a.to;
+        if (a.toObj && next.get(a.toObj)) { const r = next.get(a.toObj); to = { x: r.x + s * 1.05, y: r.y - s * 0.7 }; }
+        next.set(b.id, { x: to.x, y: to.y });
+        mv.push({ id: b.id, from: prev.get(b.id), to: { x: to.x, y: to.y } });
+      }
+    }
+    states.push(next); moves.push(mv);
+  }
+  return { states, moves };
+}
+
+/* ---------- Zeichnen ---------- */
+function exFieldSvg(f) {
+  const { w, h } = exDims(f);
+  const stripes = Array.from({ length: 10 }, (_, i) => `<rect x="-3" y="${(h * i) / 10}" width="${w + 6}" height="${h / 10 + 0.05}" fill="${i % 2 ? '#2a6339' : '#2f6e41'}"/>`).join('');
+  const L = 'fill="none" stroke="rgba(255,255,255,.55)" stroke-width=".35"';
+  let lines = '';
+  if (f.type === 'full') {
+    lines = `<rect x="2" y="2" width="64" height="101" ${L}/><line x1="2" y1="52.5" x2="66" y2="52.5" ${L}/><circle cx="34" cy="52.5" r="9.15" ${L}/>
+      <rect x="13.85" y="2" width="40.3" height="16.5" ${L}/><rect x="24.85" y="2" width="18.3" height="5.5" ${L}/>
+      <rect x="13.85" y="86.5" width="40.3" height="16.5" ${L}/><rect x="24.85" y="97.5" width="18.3" height="5.5" ${L}/>
+      <path d="M26.7 18.5 A9.15 9.15 0 0 0 41.3 18.5" ${L}/><path d="M26.7 86.5 A9.15 9.15 0 0 1 41.3 86.5" ${L}/>`;
+  } else if (f.type === 'half') {
+    lines = `<path d="M2 52.5 V2 H66 V52.5" ${L}/><line x1="2" y1="52.4" x2="66" y2="52.4" ${L}/>
+      <rect x="13.85" y="2" width="40.3" height="16.5" ${L}/><rect x="24.85" y="2" width="18.3" height="5.5" ${L}/>
+      <path d="M26.7 18.5 A9.15 9.15 0 0 0 41.3 18.5" ${L}/><path d="M24.85 52.5 A9.15 9.15 0 0 1 43.15 52.5" ${L}/>`;
+  } else {
+    lines = `<rect x="0" y="0" width="${w}" height="${h}" ${L}/>`;
+  }
+  return stripes + lines;
+}
+function exViewBox(f) { const { w, h } = exDims(f); const m = f.type === 'area' ? 2.5 : 0.5; return `${-m} ${-m} ${w + 2 * m} ${h + 2 * m}`; }
+
+function exObjSvg(o, p, s, opts = {}) {
+  const sel = opts.selected ? `<circle cx="${p.x}" cy="${p.y}" r="${s * 1.55}" fill="none" stroke="#e9c440" stroke-width="${s * 0.18}"/>` : '';
+  const pend = opts.pending ? `<circle cx="${p.x}" cy="${p.y}" r="${s * 1.55}" fill="none" stroke="#fff" stroke-width="${s * 0.14}" stroke-dasharray="${s * 0.4} ${s * 0.3}"/>` : '';
+  const tag = `data-obj="${o.id}" class="ex-o${opts.draggable ? ' drag' : ''}"`;
+  const rot = o.rot ? ` transform="rotate(${o.rot} ${p.x} ${p.y})"` : '';
+  switch (o.kind) {
+    case 'player': {
+      const t = EX_TEAMS[o.team || 1];
+      return `<g ${tag}>${sel}${pend}<circle cx="${p.x}" cy="${p.y}" r="${s}" fill="${t.fill}" stroke="rgba(0,0,0,.45)" stroke-width="${s * 0.12}"/>
+        ${o.label ? `<text x="${p.x}" y="${p.y}" font-size="${s * 1.15}" text-anchor="middle" dominant-baseline="central" fill="${t.ink}" font-weight="700" font-family="Barlow Condensed, Arial Narrow, sans-serif">${esc(o.label)}</text>` : ''}</g>`;
+    }
+    case 'ball':
+      return `<g ${tag}>${sel}<circle cx="${p.x}" cy="${p.y}" r="${s * 0.48}" fill="#fff" stroke="#111" stroke-width="${s * 0.1}"/><circle cx="${p.x}" cy="${p.y}" r="${s * 0.16}" fill="#111"/></g>`;
+    case 'pole':
+      return `<g ${tag}>${sel}<path d="M${p.x} ${p.y - s * 0.75} L${p.x + s * 0.6} ${p.y + s * 0.45} L${p.x - s * 0.6} ${p.y + s * 0.45}Z" fill="#f97316" stroke="rgba(0,0,0,.4)" stroke-width="${s * 0.08}"/></g>`;
+    case 'dummy':
+      return `<g ${tag}>${sel}<rect x="${p.x - s * 0.4}" y="${p.y - s * 0.95}" width="${s * 0.8}" height="${s * 1.9}" rx="${s * 0.3}" fill="#4b5563" stroke="#d1d5db" stroke-width="${s * 0.1}"${rot}/></g>`;
+    case 'goal': case 'minigoal': {
+      const gw = o.kind === 'goal' ? 7.32 : 2, gd = o.kind === 'goal' ? 1.6 : 0.9;
+      return `<g ${tag}>${sel}<g${rot}><rect x="${p.x - gw / 2}" y="${p.y - gd / 2}" width="${gw}" height="${gd}" fill="rgba(255,255,255,.22)" stroke="#fff" stroke-width="${Math.max(0.18, s * 0.14)}"/>
+        <line x1="${p.x - gw / 2}" y1="${p.y + gd / 2}" x2="${p.x + gw / 2}" y2="${p.y + gd / 2}" stroke="#fff" stroke-width="${Math.max(0.3, s * 0.25)}"/></g></g>`;
+    }
+    case 'zone': {
+      const zw = +o.w || 10, zh = +o.h || 10;
+      return `<g ${tag}>${opts.selected ? `<rect x="${p.x - zw / 2 - 0.3}" y="${p.y - zh / 2 - 0.3}" width="${zw + 0.6}" height="${zh + 0.6}" fill="none" stroke="#e9c440" stroke-width="${s * 0.15}"/>` : ''}
+        <rect x="${p.x - zw / 2}" y="${p.y - zh / 2}" width="${zw}" height="${zh}" fill="rgba(255,255,255,.13)" stroke="rgba(255,255,255,.8)" stroke-width="${s * 0.1}" stroke-dasharray="${s * 0.5} ${s * 0.35}"/></g>`;
+    }
+  }
+  return '';
+}
+
+function exArrowPath(type, a, b, s) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  // leicht nach rechts versetzt, damit Hin- und Rückpass nicht übereinander liegen
+  const off = type === 'rotation' ? 0 : s * 0.32;
+  const end = { x: b.x - ux * s * 1.1 - uy * off, y: b.y - uy * s * 1.1 + ux * off };
+  const st0 = { x: a.x + ux * s * 1.05 - uy * off, y: a.y + uy * s * 1.05 + ux * off };
+  if (type === 'dribble') {
+    const n = Math.max(2, Math.round(len / (s * 1.6)));
+    const amp = s * 0.38; let d = `M${st0.x} ${st0.y}`;
+    for (let i = 1; i <= n * 2; i++) {
+      const t = i / (n * 2);
+      const x = st0.x + (end.x - st0.x) * t, y = st0.y + (end.y - st0.y) * t;
+      const off = i === n * 2 ? 0 : (i % 2 ? amp : -amp);
+      d += ` L${x - uy * off} ${y + ux * off}`;
+    }
+    return d;
+  }
+  if (type === 'rotation') {
+    const mx = (st0.x + end.x) / 2 - uy * len * 0.2, my = (st0.y + end.y) / 2 + ux * len * 0.2;
+    return `M${st0.x} ${st0.y} Q${mx} ${my} ${end.x} ${end.y}`;
+  }
+  return `M${st0.x} ${st0.y} L${end.x} ${end.y}`;
+}
+function exArrowSvg(type, a, b, s, opts = {}) {
+  if (!a || !b || dist(a, b) < s * 1.5) return '';
+  const style = {
+    pass: `stroke="#fff" stroke-width="${s * 0.16}"`,
+    run: `stroke="#fff" stroke-width="${s * 0.14}" stroke-dasharray="${s * 0.55} ${s * 0.4}"`,
+    dribble: `stroke="#fff" stroke-width="${s * 0.13}"`,
+    shot: `stroke="#e9c440" stroke-width="${s * 0.3}"`,
+    rotation: `stroke="rgba(255,255,255,.7)" stroke-width="${s * 0.12}" stroke-dasharray="${s * 0.15} ${s * 0.35}" stroke-linecap="round"`
+  }[type];
+  const marker = type === 'shot' ? 'url(#exh-shot)' : 'url(#exh)';
+  const d = exArrowPath(type, a, b, s);
+  let badge = '';
+  if (opts.num) {
+    const L = Math.hypot(b.x - a.x, b.y - a.y) || 1, o2 = s * 0.32;
+    const t = 0.45, bx = a.x + (b.x - a.x) * t - ((b.y - a.y) / L) * o2, by = a.y + (b.y - a.y) * t + ((b.x - a.x) / L) * o2;
+    badge = `<circle cx="${bx}" cy="${by}" r="${s * 0.72}" fill="#183322" stroke="#fff" stroke-width="${s * 0.09}"/><text x="${bx}" y="${by}" font-size="${s * 0.95}" text-anchor="middle" dominant-baseline="central" fill="#fff" font-weight="700" font-family="Barlow Condensed, Arial Narrow, sans-serif">${opts.num}</text>`;
+  }
+  return `<g opacity="${opts.opacity ?? 1}"><path d="${d}" fill="none" ${style} marker-end="${marker}"/>${badge}</g>`;
+}
+function exDefs(s) {
+  return `<defs>
+    <marker id="exh" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="${3.2}" markerHeight="${3.2}" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fff"/></marker>
+    <marker id="exh-shot" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="2.4" markerHeight="2.4" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#e9c440"/></marker>
+  </defs>`;
+}
+// Pfeile eines Schritts (ab den Positionen vor dem Schritt)
+function exStepArrows(d, sim, k, s, opts = {}) {
+  const step = d.steps[k - 1]; if (!step) return '';
+  const prev = sim.states[k - 1], next = sim.states[k];
+  if (step.kind === 'rotation') {
+    return exPlayers(d).map(pl => exArrowSvg('rotation', prev.get(pl.id), next.get(pl.id), s, { ...opts, num: opts.num ? k : 0 })).join('');
+  }
+  return (step.actions || []).map(a => {
+    const from = prev.get(a.actor);
+    let to = a.to;
+    if (a.type === 'pass' || a.type === 'shot') {
+      const m = sim.moves[k - 1].find(x => d.objects.find(o => o.id === x.id)?.kind === 'ball' && dist(x.from, from || x.from) < s * 3.5);
+      to = m ? m.to : to;
+    }
+    return exArrowSvg(a.type, from, to, s, { ...opts, num: opts.num ? k : 0 });
+  }).join('');
+}
+
+// Ganze Grafik; state = Positionen, arrows = fertiges SVG
+function exSvg(d, state, arrows, opts = {}) {
+  const s = exScale(d.field);
+  const order = { zone: 0, goal: 1, minigoal: 1, pole: 2, dummy: 2, player: 3, ball: 4 };
+  const objs = [...d.objects].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))
+    .map(o => exObjSvg(o, state.get(o.id) || o, s, { selected: opts.selected === o.id, pending: opts.pending === o.id, draggable: opts.draggable })).join('');
+  return `<svg class="ex-svg" viewBox="${exViewBox(d.field)}" preserveAspectRatio="xMidYMid meet" ${opts.id ? `id="${opts.id}"` : ''} role="img" aria-label="Übung">
+    ${exDefs(s)}${exFieldSvg(d.field)}${opts.under || ''}${arrows}${objs}</svg>`;
+}
+function exOverviewSvg(d) {
+  const sim = exSimulate(d); const s = exScale(d.field);
+  // Rotationen in der Übersicht weglassen, sonst wird es unübersichtlich
+  const arrows = d.steps.map((st0, i) => st0.kind === 'rotation' ? '' : exStepArrows(d, sim, i + 1, s, { num: d.steps.length > 1 })).join('');
+  return exSvg(d, sim.states[0], arrows);
+}
+
+/* ---------- Bibliothek ---------- */
+st.ex = { filter: '', view: null, edit: null, dirty: false };
+function exercisesHtml() {
+  if (st.ex.edit) return exEditorHtml();
+  if (st.ex.view) return exViewerHtml();
+  const list = [...(st.data.exercises || [])].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'de'));
+  const cats = [...new Set(list.map(x => x.category).filter(Boolean))];
+  const shown = list.filter(x => !st.ex.filter || x.category === st.ex.filter);
+  return `
+    <div class="toolbar"><h2 class="grow">Übungen</h2>
+      <button class="btn primary" data-act="ex-new">Neue Übung</button></div>
+    ${cats.length > 1 ? `<div class="toolbar"><span class="seg wrap" role="group" aria-label="Kategorie">
+      <button type="button" data-act="ex-filter" data-f="" aria-pressed="${!st.ex.filter}">Alle</button>
+      ${cats.map(c => `<button type="button" data-act="ex-filter" data-f="${esc(c)}" aria-pressed="${st.ex.filter === c}">${esc(c)}</button>`).join('')}</span></div>` : ''}
+    ${shown.length ? `<div class="ex-grid">${shown.map(x => `
+      <button class="ex-card" data-act="ex-open" data-id="${x.id}">
+        <div class="ex-thumb">${exOverviewSvg(x.data)}</div>
+        <div class="ex-card-body"><strong>${esc(x.title || 'Ohne Titel')}</strong>
+          <span class="small muted">${x.category ? esc(x.category) + ' · ' : ''}${x.data.steps.length} Schritt${x.data.steps.length === 1 ? '' : 'e'}</span></div>
+      </button>`).join('')}</div>`
+      : `<div class="panel empty"><p>Noch keine Übungen. Erstelle die erste am Computer; anschauen geht dann auch am Handy.</p></div>`}`;
+}
+
+/* ---------- Ansicht mit Abspielen ---------- */
+function exViewerHtml() {
+  const x = exById(st.ex.view.id); if (!x) { st.ex.view = null; return exercisesHtml(); }
+  const d = x.data; const v = st.ex.view;
+  const n = d.steps.length;
+  const info = d.info || {};
+  const infoRows = [['Ziel', info.goal], ['Coaching', info.points], ['Dauer', info.duration], ['Spieler', info.players], ['Material', info.material]].filter(([, val]) => val && String(val).trim());
+  const plans = (st.data.training_exercises || []).filter(t => t.exercise_id === x.id && t.date >= todayIso()).map(t => t.date).sort();
+  return `
+    <div class="ex-view">
+      <div class="toolbar"><button class="btn ghost" data-act="ex-back">‹ Übungen</button>
+        <h2 class="grow ex-title">${esc(x.title || 'Ohne Titel')}</h2>
+        <button class="btn small ex-desktop" data-act="ex-edit" data-id="${x.id}">Bearbeiten</button></div>
+      <div class="ex-stage" id="ex-stage">${exFrameSvg(d, v)}</div>
+      <div class="ex-controls">
+        <button class="btn" data-act="ex-restart" aria-label="Von vorne">⏮</button>
+        <button class="btn" data-act="ex-prev" aria-label="Schritt zurück" ${n ? '' : 'disabled'}>◀</button>
+        <button class="btn primary ex-play" data-act="ex-play" aria-label="${v.playing ? 'Pause' : 'Abspielen'}" ${n ? '' : 'disabled'}>${v.playing ? '⏸' : '▶'}</button>
+        <button class="btn" data-act="ex-next" aria-label="Schritt vor" ${n ? '' : 'disabled'}>▶▏</button>
+        <button class="btn ${v.overview ? 'final-on' : ''}" data-act="ex-overview" title="Alle Pfeile auf einmal">Übersicht</button>
+      </div>
+      <div class="ex-caption" id="ex-caption">${exCaption(d, v)}</div>
+      ${plans.length ? `<p class="small muted">Geplant für ${plans.map(dt => esc(fmtDate(dt, true, false))).join(', ')}.</p>` : ''}
+      ${infoRows.length ? `<details class="ex-info"><summary>Infos</summary><dl>${infoRows.map(([k, val]) => `<dt>${k}</dt><dd>${esc(val)}</dd>`).join('')}</dl></details>` : ''}
+    </div>`;
+}
+function exCaption(d, v) {
+  const n = d.steps.length;
+  if (!n) return '<span class="muted">Diese Übung hat noch keine Schritte.</span>';
+  if (v.overview) return `<strong>Übersicht</strong> <span class="muted">· ${n} Schritte, Nummern an den Pfeilen</span>`;
+  if (v.k === 0 && !v.playing) return `<span class="muted">Startaufstellung. ▶ spielt die Übung ab.</span>`;
+  const k = Math.max(1, v.playing ? v.k + 1 : v.k);
+  const step = d.steps[Math.min(k, n) - 1];
+  return `<strong>Schritt ${Math.min(k, n)}/${n}</strong>${step?.note ? ` · ${esc(step.note)}` : step?.kind === 'rotation' ? ' · Rotation' : ''}`;
+}
+function exFrameSvg(d, v) {
+  const sim = exSimulate(d); const s = exScale(d.field);
+  if (v.overview) return exOverviewSvg(d);
+  if (!v.playing || v.t == null) {
+    return exSvg(d, sim.states[v.k], v.k ? exStepArrows(d, sim, v.k, s, { opacity: 0.85 }) : '');
+  }
+  // während eines Schritts: Positionen zwischen k und k+1
+  const k = v.k, t = v.t;
+  const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  const a = sim.states[k], b = sim.states[k + 1];
+  const pos = new Map([...a].map(([id, p]) => { const q = b.get(id) || p; return [id, { x: p.x + (q.x - p.x) * e, y: p.y + (q.y - p.y) * e }]; }));
+  return exSvg(d, pos, exStepArrows(d, sim, k + 1, s, { opacity: 0.45 }));
+}
+function exRedraw() {
+  const x = st.ex.view && exById(st.ex.view.id); if (!x) return;
+  const stage = $('#ex-stage'); if (stage) stage.innerHTML = exFrameSvg(x.data, st.ex.view);
+  const cap = $('#ex-caption'); if (cap) cap.innerHTML = exCaption(x.data, st.ex.view);
+  const pb = $('.ex-play'); if (pb) { pb.textContent = st.ex.view.playing ? '⏸' : '▶'; pb.setAttribute('aria-label', st.ex.view.playing ? 'Pause' : 'Abspielen'); }
+}
+function exPlay() {
+  const v = st.ex.view; const x = exById(v.id); const n = x.data.steps.length;
+  if (!n) return;
+  if (v.k >= n) v.k = 0;
+  v.playing = true; v.overview = false; v.t = 0;
+  let last = performance.now(), wait = 0;
+  const tick = now => {
+    if (!st.ex.view || !st.ex.view.playing || st.ex.view !== v) return;
+    const dt = now - last; last = now;
+    if (wait > 0) { wait -= dt; if (wait <= 0) v.t = 0; requestAnimationFrame(tick); return; }
+    v.t += dt / STEP_MS;
+    if (v.t >= 1) {
+      v.k += 1; v.t = null;
+      if (v.k >= n) { v.playing = false; exRedraw(); return; }
+      wait = PAUSE_MS; exRedraw(); requestAnimationFrame(tick); return;
+    }
+    exRedraw(); requestAnimationFrame(tick);
+  };
+  exRedraw(); requestAnimationFrame(tick);
+}
+
+/* ---------- Editor (am PC) ---------- */
+function exEditorHtml() {
+  const e = st.ex.edit; const d = e.x.data; const sim = exSimulate(d); const s = exScale(d.field);
+  const k = e.step; // 0 = Startaufstellung, sonst Schritt k
+  const state = sim.states[Math.max(0, k - 1)] || sim.states[0];
+  const shownState = k === 0 ? sim.states[0] : state;
+  const faint = k > 1 ? exStepArrows(d, sim, k - 1, s, { opacity: 0.25 }) : '';
+  const cur = k > 0 ? exStepArrows(d, sim, k, s) : '';
+  const svg = exSvg(d, shownState, faint + cur, { id: 'ex-edit-svg', selected: e.sel, pending: e.actor, draggable: k === 0 });
+  const selObj = d.objects.find(o => o.id === e.sel);
+  const step = k > 0 ? d.steps[k - 1] : null;
+  const f = d.field;
+  const info = d.info || {};
+  const hint = e.tool
+    ? (e.actor ? `${EX_ACTIONS[e.tool]}: jetzt das Ziel anklicken${e.tool === 'pass' ? ' (Spieler oder Punkt)' : ''}.` : `${EX_ACTIONS[e.tool]}: zuerst den Spieler anklicken, der ${e.tool === 'run' ? 'läuft' : e.tool === 'pass' ? 'passt' : e.tool === 'shot' ? 'schiesst' : 'dribbelt'}.`)
+    : k === 0 ? 'Objekte hinzufügen und auf dem Feld verschieben.' : step?.kind === 'rotation' ? 'Für jeden Spieler festlegen, wohin er rotiert.' : 'Aktion wählen, dann Spieler und Ziel anklicken. Mehrere Aktionen pro Schritt laufen gleichzeitig ab.';
+  const stepLabel = (st0, i) => st0.kind === 'rotation' ? 'Rotation' : (st0.actions || []).map(a => {
+    const ac = d.objects.find(o => o.id === a.actor); const to = a.toObj && d.objects.find(o => o.id === a.toObj);
+    return `${ac?.label || '•'} ${EX_ACTIONS[a.type]}${to ? ' → ' + (to.label || '•') : ''}`;
+  }).join(', ') || 'leer';
+  return `
+    <div class="ed-top">
+      <button class="btn ghost" data-act="ex-close">‹ Übungen</button>
+      <input class="input title-in" data-on="ex-title" value="${esc(e.x.title)}" aria-label="Titel der Übung">
+      <select class="select" data-on="ex-cat" aria-label="Kategorie"><option value="">Kategorie</option>${EX_CATS.map(c => `<option ${e.x.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+      ${e.x.id ? '<button class="btn" data-act="ex-preview">Ansehen</button>' : ''}
+      <button class="btn primary" data-act="ex-save" ${e.dirty ? '' : 'disabled'}>${e.dirty ? 'Speichern' : 'Gespeichert'}</button>
+    </div>
+    <p class="ex-mobile-note small muted">Übungen lassen sich am besten am Computer bearbeiten.</p>
+    <div class="ex-editor">
+      <div class="ex-edit-stage">
+        <div class="hint ${e.tool ? 'active' : ''}"><span>${esc(hint)}</span>${e.tool ? '<button class="btn small hint-cancel" data-act="ex-tool-cancel">✕ Abbrechen</button>' : ''}</div>
+        ${svg}
+      </div>
+      <aside class="ex-side">
+        <section class="zone">
+          <div class="zone-head"><h3>Ablauf</h3></div>
+          <ol class="ex-steps">
+            <li class="${k === 0 ? 'on' : ''}"><button data-act="ex-step" data-k="0">Start: Aufstellung</button></li>
+            ${d.steps.map((st0, i) => `<li class="${k === i + 1 ? 'on' : ''}"><button data-act="ex-step" data-k="${i + 1}"><strong>${i + 1}</strong> ${esc(st0.note || stepLabel(st0, i))}</button>
+              <button class="x" data-act="ex-step-del" data-k="${i + 1}" aria-label="Schritt ${i + 1} löschen">×</button></li>`).join('')}
+          </ol>
+          <div class="row"><button class="btn small" data-act="ex-step-add">+ Schritt</button>
+            <button class="btn small" data-act="ex-rot-add" ${exPlayers(d).length > 1 ? '' : 'disabled'}>+ Rotation</button></div>
+        </section>
+
+        ${k === 0 ? `
+        <section class="zone">
+          <div class="zone-head"><h3>Feld</h3></div>
+          <div class="row">
+            <select class="select" data-on="ex-field">${Object.entries(EX_FIELDS).map(([kk, v]) => `<option value="${kk}" ${f.type === kk ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+            ${f.type === 'area' ? `<label class="mini">Breite <input class="input" type="number" min="5" max="68" step="1" data-on="ex-fw" value="${f.w}"> m</label>
+              <label class="mini">Länge <input class="input" type="number" min="5" max="105" step="1" data-on="ex-fh" value="${f.h}"> m</label>` : ''}
+          </div>
+        </section>
+        <section class="zone">
+          <div class="zone-head"><h3>Hinzufügen</h3></div>
+          <div class="ex-palette">
+            ${[1, 2, 3].map(t => `<button class="btn small" data-act="ex-add" data-kind="player" data-team="${t}"><span class="dotc" style="background:${EX_TEAMS[t].fill}"></span> Spieler</button>`).join('')}
+            ${['ball', 'pole', 'goal', 'minigoal', 'dummy', 'zone'].map(kk => `<button class="btn small" data-act="ex-add" data-kind="${kk}">${EX_KINDS[kk]}</button>`).join('')}
+          </div>
+        </section>
+        ${selObj ? `<section class="zone">
+          <div class="zone-head"><h3>${EX_KINDS[selObj.kind]}${selObj.label ? ' ' + esc(selObj.label) : ''}</h3>
+            <button class="btn small ghost danger" data-act="ex-del-obj">Entfernen</button></div>
+          ${selObj.kind === 'player' ? `<div class="row">
+            <label class="mini">Kennzeichen <input class="input" data-on="ex-label" value="${esc(selObj.label || '')}" maxlength="2" placeholder="leer"></label>
+            <span class="seg" role="group" aria-label="Team">${[1, 2, 3].map(t => `<button type="button" data-act="ex-team" data-team="${t}" aria-pressed="${(selObj.team || 1) === t}"><span class="dotc" style="background:${EX_TEAMS[t].fill}"></span></button>`).join('')}</span></div>` : ''}
+          ${['goal', 'minigoal', 'dummy'].includes(selObj.kind) ? `<button class="btn small" data-act="ex-rotate">Drehen ↻</button>` : ''}
+          ${selObj.kind === 'zone' ? `<div class="row"><label class="mini">Breite <input class="input" type="number" min="1" step="1" data-on="ex-zw" value="${selObj.w || 10}"> m</label>
+            <label class="mini">Länge <input class="input" type="number" min="1" step="1" data-on="ex-zh" value="${selObj.h || 10}"> m</label></div>` : ''}
+        </section>` : ''}` : ''}
+
+        ${step && step.kind !== 'rotation' ? `<section class="zone">
+          <div class="zone-head"><h3>Schritt ${k}</h3></div>
+          <div class="ex-tools">${Object.entries(EX_ACTIONS).map(([kk, l]) => `<button class="btn small ${e.tool === kk ? 'final-on' : ''}" data-act="ex-tool" data-tool="${kk}">${l}</button>`).join('')}</div>
+          <ul class="ex-acts">${(step.actions || []).map((a, i) => {
+            const ac = d.objects.find(o => o.id === a.actor); const to = a.toObj && d.objects.find(o => o.id === a.toObj);
+            return `<li>${esc(ac?.label || 'Spieler')} · ${EX_ACTIONS[a.type]}${to ? ' zu ' + esc(to.label || 'Spieler') : ''}<button class="x" data-act="ex-act-del" data-i="${i}" aria-label="Aktion löschen">×</button></li>`;
+          }).join('') || '<li class="muted small">Noch keine Aktion.</li>'}</ul>
+          <label class="field">Notiz (optional)<input class="input" data-on="ex-note" value="${esc(step.note || '')}" placeholder="z.B. Doppelpass"></label>
+        </section>` : ''}
+
+        ${step && step.kind === 'rotation' ? `<section class="zone">
+          <div class="zone-head"><h3>Rotation</h3></div>
+          ${exPlayers(d).map(pl => `<label class="row mini">${esc(pl.label || 'Spieler')} geht zu
+            <select class="select" data-on="ex-rotmap" data-id="${pl.id}">${exPlayers(d).map(q => `<option value="${q.id}" ${(step.map?.[pl.id] || pl.id) === q.id ? 'selected' : ''}>Startplatz ${esc(q.label || '•')}</option>`).join('')}</select></label>`).join('')}
+          <p class="small muted">Bälle gehen dabei an ihre Startplätze zurück.</p>
+          <label class="field">Notiz (optional)<input class="input" data-on="ex-note" value="${esc(step.note || '')}" placeholder="z.B. A → B → C"></label>
+        </section>` : ''}
+
+        <details class="ex-info-edit"><summary>Infos (optional)</summary>
+          ${[['goal', 'Ziel'], ['points', 'Coaching'], ['duration', 'Dauer'], ['players', 'Spieler'], ['material', 'Material']].map(([kk, l]) =>
+            `<label class="field">${l}<input class="input" data-on="ex-info" data-k="${kk}" value="${esc(info[kk] || '')}"></label>`).join('')}
+        </details>
+        ${e.x.id ? '<button class="btn ghost danger small" data-act="ex-delete">Übung löschen</button>' : ''}
+      </aside>
+    </div>`;
+}
+function exNextLabel(d) {
+  const used = new Set(exPlayers(d).map(p => p.label));
+  for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') if (!used.has(c)) return c;
+  return '';
+}
+function exTouch() { st.ex.edit.dirty = true; renderView(); }
+function exSvgPoint(svg, ev) {
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return { x: Math.round(p.x * 2) / 2, y: Math.round(p.y * 2) / 2 };
+}
+
+// Zeiger auf dem Editor-Feld: verschieben (Start) oder Aktionen setzen (Schritte)
+let exDrag = null;
+document.addEventListener('pointerdown', ev => {
+  const svg = ev.target.closest?.('#ex-edit-svg'); if (!svg || !st.ex.edit) return;
+  const e = st.ex.edit; const d = e.x.data;
+  const objEl = ev.target.closest('[data-obj]');
+  const obj = objEl && d.objects.find(o => o.id === objEl.dataset.obj);
+  const p = exSvgPoint(svg, ev);
+  if (e.step > 0 && e.tool) {
+    const step = d.steps[e.step - 1];
+    if (!e.actor) {
+      if (obj?.kind === 'player') { e.actor = obj.id; renderView(); }
+      return;
+    }
+    const target = obj && obj.kind === 'player' && e.tool === 'pass' && obj.id !== e.actor ? obj : null;
+    const sim = exSimulate(d);
+    const tp = target ? sim.states[e.step - 1].get(target.id) : (obj ? sim.states[e.step - 1].get(obj.id) || p : p);
+    step.actions = step.actions || [];
+    step.actions.push({ type: e.tool, actor: e.actor, to: { x: tp.x, y: tp.y }, ...(target ? { toObj: target.id } : {}) });
+    e.actor = null;
+    exTouch(); return;
+  }
+  if (e.step === 0) {
+    if (obj) { e.sel = obj.id; exDrag = { id: obj.id, svg, moved: false }; svg.setPointerCapture?.(ev.pointerId); renderView(); }
+    else if (e.sel) { e.sel = null; renderView(); }
+  }
+});
+document.addEventListener('pointermove', ev => {
+  if (!exDrag || !st.ex.edit) return;
+  const svg = $('#ex-edit-svg'); if (!svg) return;
+  const o = st.ex.edit.x.data.objects.find(x => x.id === exDrag.id); if (!o) return;
+  const p = exSvgPoint(svg, ev);
+  if (p.x === o.x && p.y === o.y) return;
+  o.x = p.x; o.y = p.y; exDrag.moved = true; st.ex.edit.dirty = true;
+  const stage = $('.ex-edit-stage');
+  if (stage) { const old = $('#ex-edit-svg'); const tmp = document.createElement('div'); tmp.innerHTML = exSvg(st.ex.edit.x.data, exSimulate(st.ex.edit.x.data).states[0], '', { id: 'ex-edit-svg', selected: o.id, draggable: true }); old.replaceWith(tmp.firstElementChild); }
+});
+document.addEventListener('pointerup', () => { if (exDrag) { const moved = exDrag.moved; exDrag = null; if (moved) renderView(); } });
+
+Object.assign(actions, {
+  'ex-new'() { st.ex.edit = { x: exNew(), step: 0, sel: null, tool: null, actor: null, dirty: true }; renderView(); },
+  'ex-filter'(el) { st.ex.filter = el.dataset.f; renderView(); },
+  'ex-open'(el) { st.ex.view = { id: el.dataset.id, k: 0, playing: false, t: null, overview: false }; renderView(); window.scrollTo(0, 0); },
+  'ex-back'() { st.ex.view = null; renderView(); },
+  'ex-edit'(el) { const x = exById(el.dataset.id); st.ex.view = null; st.ex.edit = { x: clone(x), step: 0, sel: null, tool: null, actor: null, dirty: false }; renderView(); },
+  'ex-close'() { if (st.ex.edit.dirty && !confirm('Ungespeicherte Änderungen verwerfen?')) return; st.ex.edit = null; renderView(); },
+  'ex-preview'() { if (st.ex.edit.dirty && !confirm('Ungespeicherte Änderungen verwerfen?')) return; const id = st.ex.edit.x.id; st.ex.edit = null; st.ex.view = { id, k: 0, playing: false, t: null, overview: false }; renderView(); },
+  async 'ex-save'(el) {
+    el.disabled = true;
+    const saved = await api.saveExercise(st.ex.edit.x);
+    st.ex.edit.x.id = saved.id; st.ex.edit.dirty = false;
+    await reload(); renderView(); toast('Übung gespeichert.');
+  },
+  async 'ex-delete'() {
+    if (!confirm(`«${st.ex.edit.x.title}» löschen?`)) return;
+    await api.deleteExercise(st.ex.edit.x.id); st.ex.edit = null; await reload(); renderView(); toast('Übung gelöscht.');
+  },
+  'ex-play'() { const v = st.ex.view; if (v.playing) { v.playing = false; v.t = null; exRedraw(); } else exPlay(); },
+  'ex-restart'() { const v = st.ex.view; v.playing = false; v.t = null; v.k = 0; v.overview = false; exRedraw(); },
+  'ex-next'() { const v = st.ex.view; const n = exById(v.id).data.steps.length; v.playing = false; v.t = null; v.overview = false; v.k = Math.min(n, v.k + 1); exRedraw(); },
+  'ex-prev'() { const v = st.ex.view; v.playing = false; v.t = null; v.overview = false; v.k = Math.max(0, v.k - 1); exRedraw(); },
+  'ex-overview'() { const v = st.ex.view; v.playing = false; v.t = null; v.overview = !v.overview; renderView(); },
+  'ex-step'(el) { const e = st.ex.edit; e.step = +el.dataset.k; e.tool = null; e.actor = null; e.sel = null; renderView(); },
+  'ex-step-add'() { const e = st.ex.edit; e.x.data.steps.push({ id: exUid(), kind: 'actions', actions: [], note: '' }); e.step = e.x.data.steps.length; e.tool = null; e.actor = null; exTouch(); },
+  'ex-rot-add'() { const e = st.ex.edit; e.x.data.steps.push({ id: exUid(), kind: 'rotation', map: {}, note: '' }); e.step = e.x.data.steps.length; e.tool = null; exTouch(); },
+  'ex-step-del'(el) { const e = st.ex.edit; const k = +el.dataset.k; e.x.data.steps.splice(k - 1, 1); e.step = Math.min(e.step, e.x.data.steps.length); e.tool = null; e.actor = null; exTouch(); },
+  'ex-tool'(el) { const e = st.ex.edit; e.tool = e.tool === el.dataset.tool ? null : el.dataset.tool; e.actor = null; renderView(); },
+  'ex-tool-cancel'() { const e = st.ex.edit; e.tool = null; e.actor = null; renderView(); },
+  'ex-act-del'(el) { const e = st.ex.edit; e.x.data.steps[e.step - 1].actions.splice(+el.dataset.i, 1); exTouch(); },
+  'ex-add'(el) {
+    const e = st.ex.edit; const d = e.x.data; const { w, h } = exDims(d.field);
+    const n = d.objects.length;
+    const o = { id: exUid(), kind: el.dataset.kind, x: Math.round((w / 2 + ((n % 5) - 2) * 2.5) * 2) / 2, y: Math.round((h / 2 + (Math.floor(n / 5) % 4) * 2.5) * 2) / 2 };
+    if (o.kind === 'player') { o.team = +el.dataset.team || 1; o.label = exNextLabel(d); }
+    if (o.kind === 'zone') { o.w = Math.round(Math.min(w, h) / 3); o.h = o.w; }
+    d.objects.push(o); e.sel = o.id; exTouch();
+  },
+  'ex-del-obj'() {
+    const e = st.ex.edit; const d = e.x.data; const id = e.sel;
+    d.objects = d.objects.filter(o => o.id !== id);
+    for (const s0 of d.steps) {
+      if (s0.actions) s0.actions = s0.actions.filter(a => a.actor !== id && a.toObj !== id);
+      if (s0.map) { delete s0.map[id]; for (const k in s0.map) if (s0.map[k] === id) delete s0.map[k]; }
+    }
+    e.sel = null; exTouch();
+  },
+  'ex-team'(el) { const o = st.ex.edit.x.data.objects.find(x => x.id === st.ex.edit.sel); o.team = +el.dataset.team; exTouch(); },
+  'ex-rotate'() { const o = st.ex.edit.x.data.objects.find(x => x.id === st.ex.edit.sel); o.rot = ((o.rot || 0) + 90) % 360; exTouch(); },
+  'tr-ex'(el) { setDlgKind('', ''); trainingExDialog(el.dataset.date); },
+  async 'tr-ex-del'(el) {
+    const date = el.dataset.date;
+    const ids = (st.data.training_exercises || []).filter(t => t.date === date).sort((a, b) => a.position - b.position).map(t => t.exercise_id).filter(id => id !== el.dataset.id);
+    await api.setTrainingExercises(date, ids); await reload(); trainingExDialog(date); renderView();
+  },
+  'tr-ex-open'(el) { closeDialog(); st.tab = 'exercises'; st.ex.edit = null; st.ex.view = { id: el.dataset.id, k: 0, playing: false, t: null, overview: false }; renderView(); window.scrollTo(0, 0); }
+});
+
+document.addEventListener('input', ev => {
+  const on = ev.target.dataset?.on; const e = st.ex.edit; if (!e) return;
+  const t = ev.target; const d = e.x.data;
+  const o = d.objects.find(x => x.id === e.sel);
+  if (on === 'ex-title') { e.x.title = t.value; e.dirty = true; const b = $('[data-act="ex-save"]'); if (b) { b.disabled = false; b.textContent = 'Speichern'; } }
+  else if (on === 'ex-note') { d.steps[e.step - 1].note = t.value; e.dirty = true; const b = $('[data-act="ex-save"]'); if (b) { b.disabled = false; b.textContent = 'Speichern'; } }
+  else if (on === 'ex-info') { d.info = d.info || {}; d.info[t.dataset.k] = t.value; e.dirty = true; const b = $('[data-act="ex-save"]'); if (b) { b.disabled = false; b.textContent = 'Speichern'; } }
+  else if (on === 'ex-label' && o) { o.label = t.value.toUpperCase().slice(0, 2); e.dirty = true; }
+});
+document.addEventListener('change', ev => {
+  const on = ev.target.dataset?.on; const t = ev.target;
+  if (on === 'tr-ex-add') {
+    const date = t.dataset.date; if (!t.value) return;
+    const ids = (st.data.training_exercises || []).filter(x => x.date === date).sort((a, b) => a.position - b.position).map(x => x.exercise_id);
+    if (!ids.includes(t.value)) ids.push(t.value);
+    guarded(async () => { await api.setTrainingExercises(date, ids); await reload(); trainingExDialog(date); renderView(); });
+    return;
+  }
+  const e = st.ex.edit; if (!e) return;
+  const d = e.x.data; const o = d.objects.find(x => x.id === e.sel);
+  if (on === 'ex-cat') { e.x.category = t.value; exTouch(); }
+  else if (on === 'ex-field') {
+    const old = exDims(d.field);
+    d.field = t.value === 'area' ? { type: 'area', w: d.field.w || 30, h: d.field.h || 40 } : { type: t.value };
+    const nw = exDims(d.field);
+    for (const ob of d.objects) { ob.x = Math.round((ob.x / old.w) * nw.w * 2) / 2; ob.y = Math.round((ob.y / old.h) * nw.h * 2) / 2; }
+    for (const s0 of d.steps) for (const a of s0.actions || []) { a.to = { x: Math.round((a.to.x / old.w) * nw.w * 2) / 2, y: Math.round((a.to.y / old.h) * nw.h * 2) / 2 }; }
+    exTouch();
+  }
+  else if (on === 'ex-fw' || on === 'ex-fh') { d.field[on === 'ex-fw' ? 'w' : 'h'] = Math.max(5, Math.min(on === 'ex-fw' ? 68 : 105, +t.value || 10)); exTouch(); }
+  else if ((on === 'ex-zw' || on === 'ex-zh') && o) { o[on === 'ex-zw' ? 'w' : 'h'] = Math.max(1, +t.value || 1); exTouch(); }
+  else if (on === 'ex-label') { exTouch(); }
+  else if (on === 'ex-rotmap') { const s0 = d.steps[e.step - 1]; s0.map = s0.map || {}; s0.map[t.dataset.id] = t.value; exTouch(); }
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && st.ex.edit?.tool && !dlg().open) { st.ex.edit.tool = null; st.ex.edit.actor = null; renderView(); }
+});
+
+/* ---------- Übungen im Training (klein, im Trainings-Tab) ---------- */
+function trainingExCount(date) { return (st.data.training_exercises || []).filter(t => t.date === date).length; }
+function trainingExDialog(date) {
+  const planned = (st.data.training_exercises || []).filter(t => t.date === date).sort((a, b) => a.position - b.position)
+    .map(t => exById(t.exercise_id)).filter(Boolean);
+  const others = (st.data.exercises || []).filter(x => !planned.includes(x)).sort((a, b) => (a.title || '').localeCompare(b.title || '', 'de'));
+  openDialog(`
+    <div class="dlg-head"><h2>Übungen ${esc(fmtDate(date))}</h2><button type="button" class="x" data-act="close" aria-label="Schliessen">×</button></div>
+    <div class="dlg-body">
+      ${planned.length ? `<ol class="tr-ex-list">${planned.map(x => `<li><button class="linklike" data-act="tr-ex-open" data-id="${x.id}">${esc(x.title || 'Ohne Titel')}</button>
+        <button class="x" data-act="tr-ex-del" data-date="${date}" data-id="${x.id}" aria-label="Entfernen">×</button></li>`).join('')}</ol>` : '<p class="muted small" style="margin:0">Noch keine Übungen geplant.</p>'}
+      ${others.length ? `<select class="select" data-on="tr-ex-add" data-date="${date}"><option value="">+ Übung hinzufügen</option>${others.map(x => `<option value="${x.id}">${esc(x.title || 'Ohne Titel')}</option>`).join('')}</select>` : ''}
+    </div>
+    <div class="dlg-foot"><button class="btn primary" data-act="close">Fertig</button></div>`);
+}
 
 /* =========================================================================
    Start
